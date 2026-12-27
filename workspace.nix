@@ -1,66 +1,46 @@
 {
   pkgs, rustc ? pkgs.rustc, cargo ? pkgs.cargo, clippy ? pkgs.clippy,
-  rustfmt ? pkgs.rustfmt, nix ? pkgs.nix, targets ? null,
-  src ? if builtins.isPath cargoToml then builtins.dirOf cargoToml else throw "glaze: specify src",
-  cargoToml ? null,
-  cargoLock ? if builtins.pathExists (src + "/Cargo.lock") then src + "/Cargo.lock" else null,
-  cargoMetadata ? null, extraRegistries ? { },
+  rustfmt ? pkgs.rustfmt, nix ? pkgs.nix,
+  src,
+  extraRegistries ? { },
   features ? [ ], noDefaultFeatures ? false,
 }:
 let
   inherit (pkgs) lib;
-  manual = targets != null;
-  definitions = if manual then targets else import ./cargo.nix {
-    inherit lib src cargoLock cargoMetadata;
-    cargoToml = if cargoToml == null then src + "/Cargo.toml" else cargoToml;
-  };
+  definitions = import ./cargo.nix { inherit lib src; };
   graph = import ./graph.nix definitions;
-  public = lib.filterAttrs (_: t: !(t.external or false)) definitions;
+  public = definitions;
   byPackage = builtins.groupBy (t: t.package) (builtins.attrValues public);
   clean = path: _: !(builtins.elem (builtins.baseNameOf path) [ ".git" "target" "result" ]);
   directories = lib.unique (map (t: toString (src + "/${t.directory}")) (builtins.attrValues public));
   sources = builtins.mapAttrs (name: t:
     let
-      dir = if manual then t.src else src + "/${t.directory}";
-      otherRoots = if manual then t.exclude or [ ] else
-        map (p: toString (dir + "/${p}")) (builtins.filter (p: p != builtins.head t.roots)
-          (map (other: builtins.head other.roots) byPackage.${t.package}));
+      dir = src + "/${t.directory}";
+      otherRoots = map (p: toString (dir + "/${p}")) (builtins.filter (p: p != builtins.head t.roots)
+        (map (other: builtins.head other.roots) byPackage.${t.package}));
       copy = extra: builtins.path {
         path = dir;
         name = "source";
         filter = path: type: clean path type && extra path type &&
-          (manual || type != "directory" || !(builtins.elem path directories));
+          (type != "directory" || !(builtins.elem path directories));
       };
-      bin = (t.type or "lib") == "bin";
     in {
       source = copy (path: _: !(builtins.elem path otherRoots) && builtins.baseNameOf path != "Cargo.lock");
-      package = if manual then name else t.package;
+      package = t.package;
       target = t.crateName or name;
       kind = t.type or "lib";
-    } // (if manual then {
-      root = t.root or (if bin then "main.rs" else "lib.rs");
-      edition = t.edition or "2021";
-      features = t.features or [ ];
-      deps = map (dep: { id = dep; alias = t.aliases.${dep} or (definitions.${dep}.crateName or dep); }) graph.direct.${name};
-    } else lib.optionalAttrs (builtins.length t.roots > 1) {
+    } // lib.optionalAttrs (t.build or false) {
       # Build scripts may inspect the entire package, not just their Rust root.
       buildSource = copy (_: _: true);
-    })
+    }
   ) public;
-  manifest = if cargoToml == null then src + "/Cargo.toml"
-    else if !builtins.isAttrs cargoToml then cargoToml
-    else if builtins.pathExists (src + "/Cargo.toml") && builtins.fromTOML (builtins.readFile (src + "/Cargo.toml")) == cargoToml
-    then src + "/Cargo.toml"
-    else (pkgs.formats.toml { }).generate "Cargo.toml" cargoToml;
   manifests = builtins.path {
     path = src;
     name = "cargo-manifests";
     filter = path: type: if type == "directory" then clean path type else builtins.baseNameOf path == "Cargo.toml";
   };
   roots = lib.unique (builtins.concatMap (t: map (path: "${t.directory}/${path}") t.roots) (builtins.attrValues public));
-  lockFile = if !builtins.isAttrs cargoLock then cargoLock
-    else if builtins.fromTOML (builtins.readFile (src + "/Cargo.lock")) == cargoLock then src + "/Cargo.lock"
-    else throw "glaze: provide a Cargo.lock path matching the parsed lockfile";
+  lockFile = if builtins.pathExists (src + "/Cargo.lock") then src + "/Cargo.lock" else null;
   vendor = pkgs.rustPlatform.importCargoLock {
     lockFileContents = builtins.readFile lockFile;
     allowBuiltinFetchGit = true;
@@ -76,9 +56,9 @@ let
     cp -R ${manifests} workspace
     chmod -R u+w workspace
     cd workspace
-    cp -f ${manifest} Cargo.toml
+    cp -f ${src + "/Cargo.toml"} Cargo.toml
     export CARGO_HOME="$TMPDIR/cargo-home"
-    ${if cargoLock == null then "" else ''
+    ${if lockFile == null then "" else ''
       cp ${vendor}/Cargo.lock Cargo.lock
       cp -R ${vendor}/.cargo .
       ln -s ${vendor} cargo-vendor-dir
@@ -92,7 +72,7 @@ let
     toolPaths = builtins.toJSON tools;
     sourcesJson = builtins.toJSON sources;
     passAsFile = [ "sourcesJson" ];
-    unitFile = if manual then "" else units;
+    unitFile = units;
     compiler = builtins.path { path = ./compile.py; name = "compile.py"; };
     extension = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
     host = pkgs.stdenv.hostPlatform.rust.rustcTarget;
@@ -134,4 +114,4 @@ let
     "${key}-clippy" = expose "${key}-clippy";
     "${key}-rustfmt" = expose "${key}-rustfmt";
   }) public;
-in graph // { inherit packages checks plan; } // lib.optionalAttrs (!manual) { unitGraph = units; }
+in graph // { inherit packages checks plan; unitGraph = units; }

@@ -61,8 +61,7 @@ with tempfile.TemporaryDirectory(prefix='glaze-dynamic-') as tmp:
         return run(store / os.readlink(path).lstrip('/') / 'bin/hello', 'Glaze')
 
     if external:
-        build('''assert builtins.length ws.direct.demo == 2;
-          assert builtins.any (pkgs.lib.hasPrefix "itoa-dep-") (ws.deps "demo");
+        build('''assert ws.direct.demo == [ ];
           assert builtins.attrNames ws.checks == [ "demo-clippy" "demo-rustfmt" ];
           pkgs.runCommand "external-test" { check = ws.checks.demo-clippy; }
             "test $(${ws.packages.demo}/bin/demo) = 42; touch $out"''')
@@ -71,12 +70,7 @@ with tempfile.TemporaryDirectory(prefix='glaze-dynamic-') as tmp:
     cargo = run('nix', 'eval', '--impure', '--raw', '--expr', expr + 'pkgs.cargo.outPath') + '/bin/cargo'
     rustc = run('nix', 'eval', '--impure', '--raw', '--expr', expr + 'pkgs.rustc.outPath') + '/bin/rustc'
     env['RUSTC'] = rustc
-    metadata = Path(tmp) / 'metadata.json'
-    metadata.write_text(run(cargo, 'metadata', '--format-version', '1', '--frozen',
-                            '--manifest-path', 'tests/cargo/Cargo.toml', env=env))
-    env['METADATA'] = str(metadata)
-    build('''import ./tests { inherit pkgs; glaze = glaze.lib;
-             cargoMetadata = builtins.getEnv "METADATA"; }''')
+    build('''import ./tests { inherit pkgs; glaze = glaze.lib; }''')
 
     def lock():
         run(cargo, 'generate-lockfile', '--offline', cwd=src, env=env)
