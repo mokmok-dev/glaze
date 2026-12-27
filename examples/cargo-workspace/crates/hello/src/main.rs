@@ -1,4 +1,4 @@
 fn main() {
-    let name = std::env::args().nth(1).unwrap_or_else(|| "world".into());
-    println!("{}", greeting::greet(&name));
+    let name = std::env::args().nth(1);
+    println!("{}", hello::message(name.as_deref()));
 }

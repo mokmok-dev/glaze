@@ -4,12 +4,13 @@ Glaze は Rust のターゲットをそれぞれ独立した Nix derivation と�
 
 ## flake-parts で試す
 
-[examples/cargo-workspace](examples/cargo-workspace) では、CLI `hello` がライブラリ `greeting` に依存します。依存関係は Cargo.toml だけで宣言しています。
+[examples/cargo-workspace](examples/cargo-workspace) では、`crates/hello/src/` に `lib.rs` と `main.rs` が同居します。`hello-bin` は同じパッケージの `hello-lib` を呼び出し、`hello-lib` は別パッケージの `greeting` を使います。
 
 ```sh
 cd examples/cargo-workspace
 nix run . -- Glaze        # Hello, Glaze!
-nix build .#greeting      # ライブラリだけをビルド
+nix build .#hello-lib     # greeting と hello のライブラリをビルド
+nix build .#hello-bin     # 上記を再利用して CLI をビルド
 nix flake check           # 各クレートの Clippy・rustfmt と CLI の出力を検証
 nix develop -c cargo run --locked -p hello -- Glaze
 ```
@@ -19,8 +20,10 @@ nix develop -c cargo run --locked -p hello -- Glaze
 flake-parts の `perSystem` で `checks = ws.checks;` を公開すると、各ターゲットに `<名前>-clippy` と `<名前>-rustfmt` が生成されます。個別に実行する場合は、例のディレクトリで次のように指定します。
 
 ```sh
-nix build .#checks.x86_64-linux.hello-clippy
-nix build .#checks.x86_64-linux.hello-rustfmt
+nix build .#checks.x86_64-linux.hello-lib-clippy
+nix build .#checks.x86_64-linux.hello-lib-rustfmt
+nix build .#checks.x86_64-linux.hello-bin-clippy
+nix build .#checks.x86_64-linux.hello-bin-rustfmt
 ```
 
 Clippy はビルドと同じ依存ライブラリを使い、警告もエラーとして扱います。rustfmt はクレートルートからモジュールをたどり、整形せずに検査します。依存先だけの変更では rustfmt は再実行されません。
