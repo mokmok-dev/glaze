@@ -47,7 +47,6 @@
           };
           packages = ws.packages // {
             default = ws.packages.hello-bin;
-            inherit (ws) plan;
           };
         };
     };

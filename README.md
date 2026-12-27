@@ -2,7 +2,7 @@
 
 Glaze builds Rust workspaces one Cargo compilation unit at a time using [Nix Dynamic Derivations](https://nix.dev/manual/nix/latest/development/experimental-features.html#xp-feature-dynamic-derivations). Cargo resolves dependencies and features. Nix schedules the builds and caches each unit separately.
 
-Glaze has **no flake inputs**. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD).
+Glaze has **no flake inputs**. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD). Each target gets its own planner, so editing one source file leaves the cache keys of unrelated targets unchanged.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ perSystem = { pkgs, ... }:
       src = ./.;
     };
   in {
-    packages = ws.packages // { inherit (ws) plan; };
+    packages = ws.packages;
     checks = ws.checks;
   };
 ```
@@ -43,8 +43,9 @@ nix build .#hello-lib
 nix build .#hello-bin
 nix build .#checks.x86_64-linux.hello-bin-clippy
 nix flake check
-nix build .#plan            # result contains a JSON map of names to .drv paths
 ```
+
+`ws.plans` maps each public target to its planner derivation. The JSON output of `ws.plans.<name>` contains a `drvs` map from target and check names to generated `.drv` paths.
 
 ## What gets rebuilt?
 
@@ -60,13 +61,13 @@ Editing only `main.rs` changes the binary and its two checks, not the library or
 
 Clippy reuses compiled dependencies and treats warnings as errors. rustfmt runs with `--check` and needs no compiled dependencies. Glaze does not generate checks for third-party crates.
 
-A lockfile or feature change can rerun the planner without recompiling unaffected units. To inspect cache keys, compare the generated paths **inside `ws.plan`**, not `ws.packages.<name>.drvPath`. The latter identifies a wrapper that references the workspace plan. Reuse depends on the corresponding outputs remaining in the Nix store or a binary cache.
+A lockfile or feature change can rerun planners without recompiling unaffected units. Source edits to one target rerun only that target's planner and its reverse dependencies, so unrelated `ws.packages.<name>.drvPath` values stay unchanged. Compare the generated paths inside `ws.plans.<name>` to inspect unit-level cache keys. Reuse depends on the corresponding outputs remaining in the Nix store or a binary cache.
 
 ## How it works
 
 1. **Discover targets.** At evaluation time, Glaze reads workspace and path-dependency manifests to expose public targets and local dependency queries. `ws.direct` lists direct local dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries include inactive optional path dependencies. Cargo dependencies from registries and Git do not appear in the evaluation-time graph.
 2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.py](units.py) runs `cargo metadata` and `cargo build --workspace --release --unit-graph` against manifests and empty entry points, using `--frozen` when a lockfile is present. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
-3. **Generate derivations.** [plan.nix](plan.nix) runs once in a restricted recursive Nix environment. Nix creates the derivations for the units Cargo selected. Each unit references its own sources, tools and dependencies rather than the entire workspace plan.
+3. **Generate derivations.** [plan.nix](plan.nix) runs in a restricted recursive Nix environment. One base planner creates derivations for third-party units. Each public target has a planner that creates only its own build, Clippy and rustfmt derivations and reads dependency `.drv` files produced by other planners or the base planner. Editing an unrelated target leaves a planner's inputs unchanged.
 4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. [compile.py](compile.py) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
 
 Cargo's unit graph requires `-Z unstable-options`. Glaze sets `RUSTC_BOOTSTRAP=1` only for the Cargo planning process, not for compilation or build scripts.
