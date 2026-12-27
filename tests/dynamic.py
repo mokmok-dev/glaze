@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory(prefix='glaze-dynamic-') as tmp:
     shutil.copytree(sys.argv[1] if external else 'examples/cargo-workspace', src,
                     ignore=shutil.ignore_patterns('target', 'result'))
     env = dict(os.environ, GLAZE_SRC=str(src), GLAZE_FEATURES='[]')
-    tools = '''(with pkgs; [ nix cargo rustc rustfmt clippy stdenvNoCC stdenv.cc python3 coreutils ])'''
+    tools = '''(with pkgs; [ nix cargo rustc rustfmt clippy stdenvNoCC stdenv.cc coreutils ])'''
     if external:
         tools += ''' ++ [ (pkgs.rustPlatform.importCargoLock {
           lockFileContents = builtins.readFile (src + "/Cargo.lock"); allowBuiltinFetchGit = true;
