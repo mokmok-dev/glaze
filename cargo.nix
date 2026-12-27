@@ -116,21 +116,26 @@ let
        else if entries == [ ] || !(builtins.all present (builtins.attrValues pkg.dependencies))
        then fail "Cargo.lock is stale for ${pkg.name} ${pkg.version}" else true;
   libName = pkg: crate (pkg.library.name or pkg.name);
+  mixed = pkg: pkg.library != null && pkg.bins != [ ];
+  libKey = pkg: libName pkg + lib.optionalString (mixed pkg) "-lib";
   generate = pkg:
     let
       externs = lib.mapAttrs' (alias: dep:
         let other = packages.${dep.name} or (fail "${pkg.name}: '${dep.name}' needs a local path dependency");
             name = libName other;
         in if other.library == null then fail "${dep.name} has no library"
-           else lib.nameValuePair name (if alias == dep.name then name else crate alias)
+           else lib.nameValuePair (libKey other) (if alias == dep.name then name else crate alias)
       ) pkg.dependencies;
       make = type: spec:
         let
           isLib = type == "lib";
           name = crate (spec.name or pkg.name);
-          key = if !isLib && pkg.library != null && name == libName pkg then "${name}_bin" else name;
+          key = if isLib then libKey pkg else name + lib.optionalString (mixed pkg) "-bin";
           path = spec.path or (if isLib then "src/lib.rs" else "src/main.rs");
-          aliases = externs // lib.optionalAttrs (!isLib && pkg.library != null) { ${libName pkg} = libName pkg; };
+          aliases = externs // lib.optionalAttrs (!isLib && pkg.library != null) { ${libKey pkg} = libName pkg; };
+          # Keep shared modules but omit the other targets' entry points.
+          roots = lib.optional (pkg.library != null) (pkg.library.path or "src/lib.rs")
+            ++ map (bin: bin.path or "src/main.rs") pkg.bins;
         in {
           name = key;
           value = {
@@ -140,6 +145,7 @@ let
             crateName = name;
             src = pkg.dir + "/${builtins.dirOf path}";
             root = builtins.baseNameOf path;
+            exclude = map (p: toString (pkg.dir + "/${p}")) (builtins.filter (p: p != path) roots);
             deps = builtins.attrNames aliases;
           };
         };

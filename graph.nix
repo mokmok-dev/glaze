@@ -3,7 +3,8 @@ let
   names = builtins.attrNames targets;
   direct = builtins.mapAttrs (name: target:
     let edges = target.deps or [ ]; in
-    if builtins.match "[a-zA-Z_][a-zA-Z0-9_]*" name == null then
+    if builtins.match "[a-zA-Z_][a-zA-Z0-9_-]*" name == null
+      || builtins.match "[a-zA-Z_][a-zA-Z0-9_]*" (target.crateName or name) == null then
       throw "glaze: invalid crate name '${name}'"
     else if !(builtins.elem (target.type or "lib") [ "lib" "bin" ]) then
       throw "glaze: invalid type for '${name}'"
