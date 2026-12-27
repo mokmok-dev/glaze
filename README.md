@@ -2,7 +2,7 @@
 
 Glaze builds Rust workspaces one Cargo compilation unit at a time using [Nix Dynamic Derivations](https://nix.dev/manual/nix/latest/development/experimental-features.html#xp-feature-dynamic-derivations). Cargo resolves dependencies and features. Nix schedules the builds and caches each unit separately.
 
-Glaze has **no flake inputs** and no interpreter or wrapper-script dependencies. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD).
+Glaze has **no flake inputs** and its derivations add no interpreter dependency beyond Nix and the Rust toolchain. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD). Each target gets its own planner, so editing one source file leaves the cache keys of unrelated targets unchanged.
 
 ## Requirements
 
@@ -29,7 +29,7 @@ perSystem = { pkgs, ... }:
       src = ./.;
     };
   in {
-    packages = ws.packages // { inherit (ws) plan; };
+    packages = ws.packages;
     checks = ws.checks;
   };
 ```
@@ -43,8 +43,9 @@ nix build .#hello-lib
 nix build .#hello-bin
 nix build .#checks.x86_64-linux.hello-bin-clippy
 nix flake check
-nix build .#plan            # result contains a JSON map of names to .drv paths
 ```
+
+`ws.plans` maps each public target to its planner derivation. The JSON output of `ws.plans.<name>` contains a `drvs` map from target and check names to generated `.drv` paths.
 
 ## What gets rebuilt?
 
@@ -60,16 +61,50 @@ Editing only `main.rs` changes the binary and its two checks, not the library or
 
 Clippy reuses compiled dependencies and treats warnings as errors. rustfmt runs with `--check` and needs no compiled dependencies. Glaze does not generate checks for third-party crates.
 
-A lockfile or feature change can rerun the planner without recompiling unaffected units. To inspect cache keys, compare the generated paths **inside `ws.plan`**, not `ws.packages.<name>.drvPath`. The latter identifies a wrapper that references the workspace plan. Reuse depends on the corresponding outputs remaining in the Nix store or a binary cache.
+A lockfile, manifest or feature change changes the shared unit graph, so every target planner reruns without recompiling unaffected units. Source edits to one target rerun only that target's planner and its reverse dependencies, so unrelated `ws.packages.<name>.drvPath` values stay unchanged. Compare the generated paths inside `ws.plans.<name>` to inspect unit-level cache keys. Reuse depends on the corresponding outputs remaining in the Nix store or a binary cache.
 
 ## How it works
 
-1. **Discover targets.** At evaluation time, Glaze reads manifests and the lockfile to expose public targets and dependency queries. `ws.direct` lists direct dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries can include inactive optional dependencies.
-2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.nix](units.nix) converts `cargo metadata` and `cargo build --workspace --release --unit-graph` output into Glaze's unit table against manifests and empty entry points, using `--frozen` when a lockfile is present. The native helper compiled by [driver.nix](driver.nix) runs Cargo and captures its output. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
-3. **Generate derivations.** [plan.nix](plan.nix) runs once in a restricted recursive Nix environment. Nix creates the derivations for the units Cargo selected. Each unit references its own sources, tools and dependencies rather than the entire workspace plan.
+```mermaid
+flowchart TD
+    flake["flake.nix"]
+    flake --> graphNix["graph.nix<br/>ws.direct / ws.deps / ws.rdeps"]
+    flake --> workspace["workspace.nix<br/>mkWorkspace"]
+    inputs["Cargo.toml + Cargo.lock"] --> workspace
+
+    workspace --> cargo["cargo.nix<br/>local target discovery"]
+    cargo --> graphNix
+    workspace --> graphNix
+
+    workspace --> units["units.nix<br/>Cargo metadata + unit graph"]
+    units --> unitGraph["ws.unitGraph"]
+
+    workspace --> planNix["plan.nix<br/>base and target planners<br/>restricted recursive Nix"]
+    units --> planNix
+    planNix --> plans["ws.plans<br/>per-target planner JSON"]
+    planNix --> drvs["unit derivations"]
+    drvs -->|builder| driver["driver.nix<br/>normal sandbox"]
+    plans --> outputOf["builtins.outputOf"]
+    drvs --> outputOf
+    outputOf --> packages["ws.packages<br/>ws.checks"]
+```
+
+1. **Discover targets.** At evaluation time, Glaze reads workspace and path-dependency manifests to expose public targets and local dependency queries. `ws.direct` lists direct local dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries include inactive optional path dependencies. Cargo dependencies from registries and Git do not appear in the evaluation-time graph.
+2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.nix](units.nix) converts `cargo metadata` and `cargo build --workspace --release --unit-graph` output against manifests and empty entry points, using `--frozen` when a lockfile is present. The native helper compiled by [driver.nix](driver.nix) runs Cargo and captures its output. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
+3. **Generate derivations.** [plan.nix](plan.nix) runs in a restricted recursive Nix environment. One base planner creates derivations for third-party units. Each public target has a planner that creates only its own build, Clippy and rustfmt derivations and reads dependency `.drv` files produced by other planners or the base planner. Editing an unrelated target leaves a planner's inputs unchanged.
 4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. The helper from [driver.nix](driver.nix) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
 
 Cargo's unit graph requires `-Z unstable-options`. Glaze sets `RUSTC_BOOTSTRAP=1` only for the Cargo planning process, not for compilation or build scripts.
+
+## Benchmark
+
+`nix run ./tests#bench -- 100` generates a workspace with one core library and 100 leaf crates, builds all packages, edits one leaf, and measures the rebuild:
+
+```sh
+nix run ./tests#bench -- 100
+```
+
+On the development machine, editing one leaf changed 1 of 101 package derivations, 2 of 202 check derivations, and 3 of 303 unit plan entries, and rebuilt the leaf package in 0.53 seconds. See [Testing](tests/README.md) for the full output and the evaluation-time floor that limits wall-clock speedup for tiny crates.
 
 ## Configuration
 
@@ -92,26 +127,11 @@ in inputs.glaze.lib.mkWorkspace {
 }
 ```
 
-- `cargoToml` and `cargoLock` override the default file paths. Parsed attribute sets are also accepted with `src`; a parsed lockfile must match the file on disk.
-- `cargoMetadata` optionally accepts a JSON file or parsed attribute set for target discovery. Cargo's unit graph still determines the actual build.
 - Registry downloads use locked checksums. Git dependencies use locked revisions and must be accessible to Nix during evaluation. `extraRegistries` follows the nixpkgs `importCargoLock` interface.
-
-### Explicit targets
-
-To skip Cargo resolution, declare the targets directly. Glaze uses the same dynamic build pipeline. For graph queries alone, use `inputs.glaze.lib.graph targets`.
-
-```nix
-inputs.glaze.lib.mkWorkspace {
-  inherit pkgs;
-  targets = {
-    greeting.src = ./greeting/src;
-    hello = { type = "bin"; src = ./hello/src; deps = [ "greeting" ]; };
-  };
-}
-```
+- `src` must contain `Cargo.toml` and, when third-party dependencies are used, `Cargo.lock`. Cargo runs with `--frozen` when the lockfile is present, so a stale lockfile fails the units derivation.
 
 ## Limitations
 
-Glaze supports native Rust libraries, binaries, procedural macros and build scripts. Build scripts have separate compile and run units, with support for `OUT_DIR`, `rustc-cfg`, `rustc-check-cfg`, `rustc-env` and basic linker directives. Cross-compilation, `links` / `DEP_*` propagation, arbitrary native build tools and full Cargo profile and directive compatibility are not yet supported.
+Glaze supports native Rust libraries, binaries, procedural macros and build scripts. Build scripts have separate compile and run units, with support for `OUT_DIR`, `rustc-cfg`, `rustc-check-cfg`, `rustc-env` and basic linker directives. Cross-compilation, `links` / `DEP_*` propagation, arbitrary native build tools, path patches through `[patch]`, and full Cargo profile and directive compatibility are not yet supported. Each target planner is a separate derivation, so cold builds of deep dependency chains add planner startup overhead compared with a single global plan.
 
 Nix 2.35 may print `Ignoring dynamic derivation ... while querying missing paths`. This warning concerns the preliminary missing-path query, not execution of the build.

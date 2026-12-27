@@ -1,6 +1,6 @@
 { pkgs, rustc ? pkgs.rustc }:
 let
-  source = builtins.toFile "glaze-driver.rs" ''
+  source = builtins.toFile "glaze-driver-source" ''
     use std::env;
     use std::fs;
     use std::io::{self, Write};

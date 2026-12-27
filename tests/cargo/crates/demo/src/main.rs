@@ -1,1 +1,3 @@
-fn main() { println!("{}", answer::value()); }
+fn main() {
+    println!("{}", answer::value());
+}

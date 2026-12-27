@@ -61,6 +61,10 @@
           type = "app";
           program = "${runner system "external"}";
         };
+        bench = {
+          type = "app";
+          program = "${runner system "bench"}";
+        };
       });
     };
 }
