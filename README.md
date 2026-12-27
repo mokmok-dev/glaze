@@ -65,6 +65,30 @@ A lockfile, manifest or feature change changes the shared unit graph, so every t
 
 ## How it works
 
+```mermaid
+flowchart TD
+    flake["flake.nix"]
+    flake --> graphNix["graph.nix<br/>ws.direct / ws.deps / ws.rdeps"]
+    flake --> workspace["workspace.nix<br/>mkWorkspace"]
+    inputs["Cargo.toml + Cargo.lock"] --> workspace
+
+    workspace --> cargo["cargo.nix<br/>local target discovery"]
+    cargo --> graphNix
+    workspace --> graphNix
+
+    workspace --> units["units.nix<br/>Cargo metadata + unit graph"]
+    units --> unitGraph["ws.unitGraph"]
+
+    workspace --> planNix["plan.nix<br/>base and target planners<br/>restricted recursive Nix"]
+    units --> planNix
+    planNix --> plans["ws.plans<br/>per-target planner JSON"]
+    planNix --> drvs["unit derivations"]
+    drvs -->|builder| driver["driver.rs<br/>normal sandbox"]
+    plans --> outputOf["builtins.outputOf"]
+    drvs --> outputOf
+    outputOf --> packages["ws.packages<br/>ws.checks"]
+```
+
 1. **Discover targets.** At evaluation time, Glaze reads workspace and path-dependency manifests to expose public targets and local dependency queries. `ws.direct` lists direct local dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries include inactive optional path dependencies. Cargo dependencies from registries and Git do not appear in the evaluation-time graph.
 2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.nix](units.nix) converts `cargo metadata` and `cargo build --workspace --release --unit-graph` output against manifests and empty entry points, using `--frozen` when a lockfile is present. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
 3. **Generate derivations.** [plan.nix](plan.nix) runs in a restricted recursive Nix environment. One base planner creates derivations for third-party units. Each public target has a planner that creates only its own build, Clippy and rustfmt derivations and reads dependency `.drv` files produced by other planners or the base planner. Editing an unrelated target leaves a planner's inputs unchanged.
