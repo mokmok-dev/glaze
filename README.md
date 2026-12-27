@@ -2,7 +2,7 @@
 
 Glaze builds Rust workspaces one Cargo compilation unit at a time using [Nix Dynamic Derivations](https://nix.dev/manual/nix/latest/development/experimental-features.html#xp-feature-dynamic-derivations). Cargo resolves dependencies and features. Nix schedules the builds and caches each unit separately.
 
-Glaze has **no flake inputs**. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD). Each target gets its own planner, so editing one source file leaves the cache keys of unrelated targets unchanged.
+Glaze has **no flake inputs** and needs no interpreter beyond Nix and the Rust toolchain. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD). Each target gets its own planner, so editing one source file leaves the cache keys of unrelated targets unchanged.
 
 ## Requirements
 

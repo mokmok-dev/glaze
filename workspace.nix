@@ -46,12 +46,20 @@ let
     allowBuiltinFetchGit = true;
     inherit extraRegistries;
   };
-  tools = { inherit rustc clippy rustfmt; inherit (pkgs) coreutils python3; cc = pkgs.stdenv.cc; };
-  units = pkgs.runCommand "glaze-cargo-units.json" {
-    nativeBuildInputs = [ cargo rustc pkgs.python3 ];
-    entries = builtins.toJSON roots;
-    featureArgs = builtins.toJSON (lib.optional noDefaultFeatures "--no-default-features"
+  driver = pkgs.runCommand "glaze-driver" {
+    nativeBuildInputs = [ rustc pkgs.stdenv.cc ];
+  } ''
+    mkdir -p "$out/bin"
+    rustc --edition 2021 -O ${./driver.rs} -o "$out/bin/glaze-driver"
+  '';
+  tools = { inherit rustc clippy rustfmt driver; inherit (pkgs) coreutils; cc = pkgs.stdenv.cc; };
+  cargoFlags = lib.concatMapStringsSep " " lib.escapeShellArg
+    (lib.optional noDefaultFeatures "--no-default-features"
       ++ lib.optionals (features != [ ]) [ "--features" (lib.concatStringsSep "," features) ]);
+  units = pkgs.runCommand "glaze-cargo-units.json" {
+    nativeBuildInputs = [ cargo rustc ];
+    entries = builtins.concatStringsSep "\n" roots;
+    inherit cargoFlags;
   } ''
     cp -R ${manifests} workspace
     chmod -R u+w workspace
@@ -63,12 +71,30 @@ let
       cp -R ${vendor}/.cargo .
       ln -s ${vendor} cargo-vendor-dir
     ''}
-    python3 ${./units.py} > "$out"
+    while IFS= read -r entry; do
+      [ -z "$entry" ] && continue
+      case "$entry" in
+        /*|Cargo.toml|Cargo.lock|..|../*|*/..|*/../*)
+          echo "glaze: invalid workspace entry $entry" >&2
+          exit 1
+          ;;
+      esac
+      mkdir -p "$(dirname "$entry")"
+      : > "$entry"
+    done <<< "$entries"
+    policy=offline
+    [ -f Cargo.lock ] && policy=frozen
+    cargo metadata --$policy --format-version 1 $cargoFlags > metadata.json
+    RUSTC_BOOTSTRAP=1 cargo build --workspace --release --$policy -Z unstable-options --unit-graph $cargoFlags > unit-graph.json
+    GLAZE_METADATA="$PWD/metadata.json" \
+    GLAZE_GRAPH="$PWD/unit-graph.json" \
+    GLAZE_WORKSPACE="$PWD" \
+    GLAZE_VENDOR="${if lockFile == null then "" else "${vendor}"}" \
+      ${nix}/bin/nix-instantiate --eval --strict --json --option allow-import-from-derivation false ${./units.nix} > "$out"
   '';
   planDrv = name: extra: pkgs.runCommand "glaze-plan-${name}.json" ({
     requiredSystemFeatures = [ "recursive-nix" ];
     toolPaths = builtins.toJSON tools;
-    compiler = builtins.path { path = ./compile.py; name = "compile.py"; };
     extension = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
     host = pkgs.stdenv.hostPlatform.rust.rustcTarget;
     unitFile = units;
@@ -102,17 +128,20 @@ let
         __contentAddressed = true;
         outputHashMode = "text";
         outputHashAlgo = "sha256";
-        builder = "${pkgs.python3}/bin/python3";
+        builder = "${pkgs.bashNonInteractive}/bin/bash";
         args = [ "-c" ''
-          import json, sys
-          with open(sys.argv[1]) as plan:
-              drvs = json.load(plan)["drvs"]
-          drv = drvs.get(sys.argv[2])
-          if not drv:
-              sys.exit(f'glaze: no active Cargo unit for {sys.argv[2]}; check required features')
-          with open(drv, 'rb') as src, open(sys.argv[3], 'wb') as out:
-              out.write(src.read())
-        '' planFor key (builtins.placeholder "out") ];
+          ${nix}/bin/nix-instantiate --eval --raw --expr '
+            let
+              p = builtins.fromJSON (builtins.readFile (builtins.getEnv "GLAZE_PLAN"));
+              drvs = p.drvs or { };
+              key = builtins.getEnv "GLAZE_KEY";
+            in
+              if drvs ? ''${key} then builtins.readFile drvs.''${key}
+              else throw "glaze: no active Cargo unit for ''${key}; check required features"
+          ' > "$out"
+        '' ];
+        GLAZE_PLAN = planFor;
+        GLAZE_KEY = key;
       };
       result = if builtins ? outputOf then builtins.outputOf generator.outPath "out"
         else throw "glaze: enable dynamic-derivations, ca-derivations and recursive-nix (see README)";
