@@ -29,15 +29,26 @@
           };
         in
         {
-          apps = { };
-          checks = ws.checks // { };
+          apps.default = {
+            type = "app";
+            program = "${ws.packages.hello-bin}/bin/hello";
+          };
+          checks = ws.checks // {
+            greeting = pkgs.runCommand "check-greeting" { } ''
+              test "$(${ws.packages.hello-bin}/bin/hello Glaze)" = 'Hello, Glaze!'
+              touch "$out"
+            '';
+          };
           devShells.default = pkgs.mkShell {
             packages = [
               pkgs.cargo
               pkgs.rustc
             ];
           };
-          packages = ws.packages // { };
+          packages = ws.packages // {
+            default = ws.packages.hello-bin;
+            inherit (ws) plan;
+          };
         };
     };
 }
