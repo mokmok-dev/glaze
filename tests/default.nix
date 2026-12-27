@@ -19,6 +19,12 @@ assert builtins.attrNames cargo.plans == [ "demo" "my_answer-bin" "my_answer-lib
 assert invalid { a.deps = [ "b" ]; b.deps = [ "a" ]; };
 assert invalid { a.deps = [ "missing" ]; };
 assert invalid { app.type = "bin"; bad.deps = [ "app" ]; };
+assert (glaze.graph {
+  base = { };
+  left = { deps = [ "base" ]; };
+  right = { deps = [ "base" ]; };
+  app = { type = "bin"; deps = [ "left" "right" ]; };
+}).deps "app" == [ "app" "base" "left" "right" ];
 pkgs.runCommand "glaze-test" {
   checks = builtins.attrValues cargo.checks ++ builtins.attrValues units.checks;
 } ''

@@ -2,7 +2,7 @@
 
 Glaze builds Rust workspaces one Cargo compilation unit at a time using [Nix Dynamic Derivations](https://nix.dev/manual/nix/latest/development/experimental-features.html#xp-feature-dynamic-derivations). Cargo resolves dependencies and features. Nix schedules the builds and caches each unit separately.
 
-Glaze has **no flake inputs** and needs no interpreter beyond Nix and the Rust toolchain. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD). Each target gets its own planner, so editing one source file leaves the cache keys of unrelated targets unchanged.
+Glaze has **no flake inputs** and its derivations add no interpreter dependency beyond Nix and the Rust toolchain. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD). Each target gets its own planner, so editing one source file leaves the cache keys of unrelated targets unchanged.
 
 ## Requirements
 
@@ -80,7 +80,7 @@ Cargo's unit graph requires `-Z unstable-options`. Glaze sets `RUSTC_BOOTSTRAP=1
 bash tests/bench.sh 100
 ```
 
-On the development machine, editing one leaf changed 1 of 101 package derivations and 2 of 202 check derivations, rebuilt one planner instead of 101, and rebuilt the leaf package in 0.62 seconds. See [Testing](tests/README.md) for the full output and the evaluation-time floor that limits wall-clock speedup for tiny crates.
+On the development machine, editing one leaf changed 1 of 101 package derivations and 2 of 202 check derivations, changed 1 of 101 planner derivations, and rebuilt the leaf package in 0.62 seconds. See [Testing](tests/README.md) for the full output and the evaluation-time floor that limits wall-clock speedup for tiny crates.
 
 ## Configuration
 
@@ -108,6 +108,6 @@ in inputs.glaze.lib.mkWorkspace {
 
 ## Limitations
 
-Glaze supports native Rust libraries, binaries, procedural macros and build scripts. Build scripts have separate compile and run units, with support for `OUT_DIR`, `rustc-cfg`, `rustc-check-cfg`, `rustc-env` and basic linker directives. Cross-compilation, `links` / `DEP_*` propagation, arbitrary native build tools and full Cargo profile and directive compatibility are not yet supported.
+Glaze supports native Rust libraries, binaries, procedural macros and build scripts. Build scripts have separate compile and run units, with support for `OUT_DIR`, `rustc-cfg`, `rustc-check-cfg`, `rustc-env` and basic linker directives. Cross-compilation, `links` / `DEP_*` propagation, arbitrary native build tools, path patches through `[patch]`, and full Cargo profile and directive compatibility are not yet supported. Each target planner is a separate derivation, so cold builds of deep dependency chains add planner startup overhead compared with a single global plan.
 
 Nix 2.35 may print `Ignoring dynamic derivation ... while querying missing paths`. This warning concerns the preliminary missing-path query, not execution of the build.
