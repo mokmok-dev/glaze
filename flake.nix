@@ -1,5 +1,5 @@
 {
-  description = "Glaze: target-level Rust builds and dependency queries";
+  description = "Glaze: incremental Cargo workspace builds with Nix dynamic derivations";
   inputs = { };
   outputs = _: {
     lib = {
