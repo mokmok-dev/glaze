@@ -5,24 +5,48 @@ Run from the repository root:
 ```sh
 bash tests/check.sh
 bash tests/external.sh
+bash tests/bench.sh 100
 ```
 
-The tests require Linux with unprivileged user namespaces and about 3 GiB of free temporary space. [dynamic.py](dynamic.py) copies the toolchain pinned by the example flake into a temporary Nix store. It enables `ca-derivations`, `dynamic-derivations` and `recursive-nix` for that store only, with Import From Derivation disabled. It does not change the system daemon configuration.
+The tests require Linux with unprivileged user namespaces, about 3 GiB of free temporary space, and network access for `external.sh`. They use only bash, Nix, Cargo and Rust. They do not require Python.
+
+`tests/lib.sh` copies the toolchain pinned by the example flake into a temporary Nix store. It enables `ca-derivations`, `dynamic-derivations` and `recursive-nix` for that store only, with Import From Derivation disabled. It does not change the system daemon configuration.
 
 ## Workspace and cache tests
 
-`check.sh` covers explicit dependency graphs, Cargo manifest and metadata inputs, missing dependencies, cycles, separate library and binary targets, build dependencies, generated Rust code, procedural macros, Clippy and rustfmt.
+`check.sh` covers Cargo manifest discovery, local dependency queries, missing dependencies, cycles, separate library and binary targets, build dependencies, generated Rust code, procedural macros, Clippy and rustfmt.
 
-The test edits a copy of the example workspace, checks the CLI output and compares the generated `.drv` paths in `ws.plan`. Comparing output hashes alone could hide redundant compilation.
+The test edits a copy of the example workspace, checks the CLI output, and compares the `.drv` paths inside the per-target planner JSON. Comparing output hashes alone could hide redundant compilation.
 
-| Change | Public derivations that change |
-| --- | --- |
-| Repeat the same build | None |
-| Edit `hello/src/main.rs` | `hello-bin` and its two checks |
-| Update the inactive optional dependency `side` and the lockfile | `side` and its two checks |
-| Enable `hello/side` without editing sources or the lockfile | `hello-lib`, `hello-bin` and their Clippy checks |
+| Change | Package derivations that change | Planner entries that change |
+| --- | --- | --- |
+| Repeat the same build | None | None |
+| Edit `hello/src/main.rs` | `hello-bin` | `hello-bin`, `hello-bin-clippy`, `hello-bin-rustfmt` |
+| Update the inactive optional dependency `side` and the lockfile | All wrappers; unit entries change for `side` | `side`, `side-clippy`, `side-rustfmt` |
+| Enable `hello/side` without editing sources or the lockfile | All wrappers | `hello-lib`, `hello-bin`, `hello-lib-clippy`, `hello-bin-clippy` |
 
-Each timing covers `nix build` through reading `ws.plan`, including evaluation and any required Cargo resolution and planning. It excludes toolchain setup and Rust compilation. Timings are informational, not pass/fail thresholds.
+Manifest, lockfile and feature edits change the shared unit graph, so every target planner reruns. Their unit derivation paths remain stable for unaffected units. Source edits change only the affected target planner and its reverse dependencies.
+
+Each timing covers `nix build` through the build result, including evaluation and any required Cargo resolution and planning. It excludes toolchain setup and Rust compilation for `plan` calls. Timings are informational, not pass/fail thresholds.
+
+## Benchmark
+
+`bench.sh` generates a workspace with one core library and `N` leaf crates, builds all packages, edits one leaf, and measures the incremental rebuild, planner rebuild, and cache-key churn. The default `N` is 100.
+
+On the development machine, `bash tests/bench.sh 100` reported:
+
+```text
+targets: 101 packages, 202 checks
+full build: 7894ms
+incremental build after editing c99: 615ms
+planner rebuild after edit: 800ms
+changed package derivations: 1/101
+changed check derivations: 2/202
+changed unit plan entries: 3/303
+cache invalidation reduction: 101x packages, 101x checks
+```
+
+The incremental wall time is limited by Nix evaluation (about 0.5 seconds per invocation) because each leaf crate compiles in about 50 milliseconds. The 101x factor is the reduction in changed derivations and compiled units. With realistic crate compile times, the wall-time speedup approaches the compile-work ratio.
 
 ## External dependencies
 
