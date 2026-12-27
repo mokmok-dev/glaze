@@ -4,12 +4,9 @@ let
   inherit (builtins) attrNames mapAttrs fromJSON getEnv readFile storePath;
   tools = mapAttrs (_: storePath) (fromJSON (getEnv "toolPaths"));
   sources = fromJSON (readFile (getEnv "sourcesJsonPath"));
-  manual = getEnv "unitFile" == "";
-  # Drop the file-wide union of vendor references, then attach exactly the
-  # corresponding per-unit source with storePath in sourceFor.
-  units = if manual then sources else fromJSON (builtins.unsafeDiscardStringContext (readFile (getEnv "unitFile")));
+  units = fromJSON (builtins.unsafeDiscardStringContext (readFile (getEnv "unitFile")));
   isScript = u: builtins.elem u.kind [ "custom-build" "run-custom-build" ];
-  local = u: manual || u.source == null;
+  local = u: u.source == null;
   lookup = field: values: builtins.listToAttrs (map (key: {
     name = field values.${key}; value = key;
   }) (attrNames values));
@@ -38,8 +35,7 @@ let
       libraries = builtins.genericClosure {
         startSet = map (d: { key = d.id; }) deps;
         operator = node: let unit = units.${node.key}; in
-          if isScript unit || unit.kind == "proc-macro" then [ ]
-          else map (d: { key = d.id; }) unit.deps;
+          if isScript unit || unit.kind == "proc-macro" then [ ] else map (d: { key = d.id; }) unit.deps;
       };
       inputs = map (d: {
         inherit (d) alias;

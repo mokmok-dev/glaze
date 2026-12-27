@@ -64,7 +64,7 @@ A lockfile or feature change can rerun the planner without recompiling unaffecte
 
 ## How it works
 
-1. **Discover targets.** At evaluation time, Glaze reads manifests and the lockfile to expose public targets and dependency queries. `ws.direct` lists direct dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries can include inactive optional dependencies.
+1. **Discover targets.** At evaluation time, Glaze reads workspace and path-dependency manifests to expose public targets and local dependency queries. `ws.direct` lists direct local dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries include inactive optional path dependencies. Cargo dependencies from registries and Git do not appear in the evaluation-time graph.
 2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.py](units.py) runs `cargo metadata` and `cargo build --workspace --release --unit-graph` against manifests and empty entry points, using `--frozen` when a lockfile is present. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
 3. **Generate derivations.** [plan.nix](plan.nix) runs once in a restricted recursive Nix environment. Nix creates the derivations for the units Cargo selected. Each unit references its own sources, tools and dependencies rather than the entire workspace plan.
 4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. [compile.py](compile.py) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
@@ -92,23 +92,8 @@ in inputs.glaze.lib.mkWorkspace {
 }
 ```
 
-- `cargoToml` and `cargoLock` override the default file paths. Parsed attribute sets are also accepted with `src`; a parsed lockfile must match the file on disk.
-- `cargoMetadata` optionally accepts a JSON file or parsed attribute set for target discovery. Cargo's unit graph still determines the actual build.
 - Registry downloads use locked checksums. Git dependencies use locked revisions and must be accessible to Nix during evaluation. `extraRegistries` follows the nixpkgs `importCargoLock` interface.
-
-### Explicit targets
-
-To skip Cargo resolution, declare the targets directly. Glaze uses the same dynamic build pipeline. For graph queries alone, use `inputs.glaze.lib.graph targets`.
-
-```nix
-inputs.glaze.lib.mkWorkspace {
-  inherit pkgs;
-  targets = {
-    greeting.src = ./greeting/src;
-    hello = { type = "bin"; src = ./hello/src; deps = [ "greeting" ]; };
-  };
-}
-```
+- `src` must contain `Cargo.toml` and, when third-party dependencies are used, `Cargo.lock`. Cargo runs with `--frozen` when the lockfile is present, so a stale lockfile fails the units derivation.
 
 ## Limitations
 
