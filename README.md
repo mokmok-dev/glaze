@@ -15,7 +15,7 @@ extra-experimental-features = nix-command flakes dynamic-derivations ca-derivati
 extra-system-features = recursive-nix
 ```
 
-On multi-user installations, configure the daemon and builders as well as the client. To try Glaze without changing your daemon configuration, run `bash tests/check.sh` from this repository. See [Testing](tests/README.md) for prerequisites.
+On multi-user installations, configure the daemon and builders as well as the client. To try Glaze without changing your daemon configuration, run `nix run ./tests` from this repository. See [Testing](tests/README.md) for prerequisites.
 
 ## Quick start
 
@@ -83,32 +83,32 @@ flowchart TD
     units --> planNix
     planNix --> plans["ws.plans<br/>per-target planner JSON"]
     planNix --> drvs["unit derivations"]
-    drvs -->|builder| driver["driver.rs<br/>normal sandbox"]
+    drvs -->|builder| driver["driver.nix<br/>normal sandbox"]
     plans --> outputOf["builtins.outputOf"]
     drvs --> outputOf
     outputOf --> packages["ws.packages<br/>ws.checks"]
 ```
 
 1. **Discover targets.** At evaluation time, Glaze reads workspace and path-dependency manifests to expose public targets and local dependency queries. `ws.direct` lists direct local dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries include inactive optional path dependencies. Cargo dependencies from registries and Git do not appear in the evaluation-time graph.
-2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.nix](units.nix) converts `cargo metadata` and `cargo build --workspace --release --unit-graph` output against manifests and empty entry points, using `--frozen` when a lockfile is present. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
+2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.nix](units.nix) converts `cargo metadata` and `cargo build --workspace --release --unit-graph` output against manifests and empty entry points, using `--frozen` when a lockfile is present. The native helper compiled by [driver.nix](driver.nix) runs Cargo and captures its output. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
 3. **Generate derivations.** [plan.nix](plan.nix) runs in a restricted recursive Nix environment. One base planner creates derivations for third-party units. Each public target has a planner that creates only its own build, Clippy and rustfmt derivations and reads dependency `.drv` files produced by other planners or the base planner. Editing an unrelated target leaves a planner's inputs unchanged.
-4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. [driver.rs](driver.rs) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
+4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. The helper from [driver.nix](driver.nix) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
 
 Cargo's unit graph requires `-Z unstable-options`. Glaze sets `RUSTC_BOOTSTRAP=1` only for the Cargo planning process, not for compilation or build scripts.
 
 ## Benchmark
 
-`tests/bench.sh` generates a workspace with one core library and 100 leaf crates, builds all packages, edits one leaf, and measures the rebuild:
+`nix run ./tests#bench -- 100` generates a workspace with one core library and 100 leaf crates, builds all packages, edits one leaf, and measures the rebuild:
 
 ```sh
-bash tests/bench.sh 100
+nix run ./tests#bench -- 100
 ```
 
-On the development machine, editing one leaf changed 1 of 101 package derivations and 2 of 202 check derivations, changed 1 of 101 planner derivations, and rebuilt the leaf package in 0.62 seconds. See [Testing](tests/README.md) for the full output and the evaluation-time floor that limits wall-clock speedup for tiny crates.
+On the development machine, editing one leaf changed 1 of 101 package derivations, 2 of 202 check derivations, and 3 of 303 unit plan entries, and rebuilt the leaf package in 0.53 seconds. See [Testing](tests/README.md) for the full output and the evaluation-time floor that limits wall-clock speedup for tiny crates.
 
 ## Configuration
 
-`mkWorkspace` defaults to `pkgs.rustc`, `pkgs.cargo`, `pkgs.clippy`, `pkgs.rustfmt` and `pkgs.nix`. You can supply a different toolchain, for example from [rust-overlay](https://github.com/oxalica/rust-overlay):
+`mkWorkspace` defaults to `pkgs.rustc`, `pkgs.cargo`, `pkgs.clippy`, `pkgs.rustfmt` and `pkgs.nix`. Glaze compiles its build helper with the selected `rustc`. You can supply a different toolchain, for example from [rust-overlay](https://github.com/oxalica/rust-overlay):
 
 ```nix
 let

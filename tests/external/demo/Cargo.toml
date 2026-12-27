@@ -1,0 +1,7 @@
+[package]
+name = "demo"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+fmt = { package = "format-num", git = "file:///nix/store/3mb3nm6hfxzf02w7vldmi9dfiaba68qf-glaze-git-fixture", features = ["formatting"] }
+serde = { version = "=1.0.228", features = ["derive"] }

@@ -85,7 +85,7 @@ let
     in derivation ({
       name = "glaze-${key}";
       system = getEnv "system";
-      builder = "${tools.driver}/bin/glaze-driver";
+      builder = tools.driver;
       src = sourceFor id u;
       PATH = if format then "${tools.rustfmt}/bin" else
         "${tools.rustc}/bin:${tools.cc}/bin:${tools.coreutils}/bin"
