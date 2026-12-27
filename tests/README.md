@@ -37,9 +37,9 @@ On the development machine, `bash tests/bench.sh 100` reported:
 
 ```text
 targets: 101 packages, 202 checks
-full build: 7894ms
-incremental build after editing c99: 615ms
-planner rebuild after edit: 800ms
+full build: 9140ms
+incremental build after editing c99: 616ms
+planner rebuild after edit: 758ms
 changed package derivations: 1/101
 changed check derivations: 2/202
 changed unit plan entries: 3/303
