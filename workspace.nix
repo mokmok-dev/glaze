@@ -66,40 +66,44 @@ let
     allowBuiltinFetchGit = true;
     inherit extraRegistries;
   };
-  tools = { inherit rustc clippy rustfmt; inherit (pkgs) coreutils python3; cc = pkgs.stdenv.cc; };
-  units = pkgs.runCommand "glaze-cargo-units.json" {
-    nativeBuildInputs = [ cargo rustc pkgs.python3 ];
-    entries = builtins.toJSON roots;
-    featureArgs = builtins.toJSON (lib.optional noDefaultFeatures "--no-default-features"
-      ++ lib.optionals (features != [ ]) [ "--features" (lib.concatStringsSep "," features) ]);
-  } ''
-    cp -R ${manifests} workspace
-    chmod -R u+w workspace
-    cd workspace
-    cp -f ${manifest} Cargo.toml
-    export CARGO_HOME="$TMPDIR/cargo-home"
-    ${if cargoLock == null then "" else ''
-      cp ${vendor}/Cargo.lock Cargo.lock
-      cp -R ${vendor}/.cargo .
-      ln -s ${vendor} cargo-vendor-dir
-    ''}
-    python3 ${./units.py} > "$out"
-  '';
+  driver = import ./driver.nix { inherit pkgs rustc; };
+  tools = { inherit rustc clippy rustfmt driver; inherit (pkgs) coreutils; cc = pkgs.stdenv.cc; };
+  cargoFlags = lib.optional noDefaultFeatures "--no-default-features"
+    ++ lib.optionals (features != [ ]) [ "--features" (lib.concatStringsSep "," features) ];
+  units = derivation {
+    name = "glaze-cargo-units.json";
+    system = pkgs.stdenv.buildPlatform.system;
+    builder = driver;
+    args = [ "units" "${./units.nix}" "${nix}/bin/nix-instantiate" ];
+    PATH = "${cargo}/bin:${rustc}/bin:${pkgs.stdenv.cc}/bin:${pkgs.coreutils}/bin";
+    GLAZE_MANIFESTS = "${manifests}";
+    GLAZE_MANIFEST = "${manifest}";
+    GLAZE_LOCK = if cargoLock == null then "" else "${lockFile}";
+    GLAZE_VENDOR = if cargoLock == null then "" else "${vendor}";
+    GLAZE_ROOTS = lib.concatStringsSep "\n" roots;
+    GLAZE_FEATURE_ARGS = lib.concatStringsSep "\n" cargoFlags;
+  };
   # One recursive evaluation creates the complete DAG. It only instantiates
   # derivations; untrusted build scripts run later in ordinary sandboxes.
-  plan = pkgs.runCommand "glaze-plan.json" {
+  plan = derivation {
+    name = "glaze-plan.json";
+    system = pkgs.stdenv.buildPlatform.system;
     requiredSystemFeatures = [ "recursive-nix" ];
+    builder = driver;
+    args = [
+      "capture"
+      "${nix}/bin/nix-instantiate"
+      "--eval" "--strict" "--json" "--read-write-mode"
+      "--option" "allow-import-from-derivation" "false"
+      "${./plan.nix}"
+    ];
     toolPaths = builtins.toJSON tools;
     sourcesJson = builtins.toJSON sources;
     passAsFile = [ "sourcesJson" ];
-    unitFile = if manual then "" else units;
-    compiler = builtins.path { path = ./compile.py; name = "compile.py"; };
+    unitFile = if manual then "" else "${units}";
     extension = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
     host = pkgs.stdenv.hostPlatform.rust.rustcTarget;
-  } ''
-    ${nix}/bin/nix-instantiate --eval --strict --json --read-write-mode \
-      --option allow-import-from-derivation false ${./plan.nix} > "$out"
-  '';
+  };
   expose = key:
     let
       system = pkgs.stdenv.buildPlatform.system;
@@ -109,16 +113,22 @@ let
         __contentAddressed = true;
         outputHashMode = "text";
         outputHashAlgo = "sha256";
-        builder = "${pkgs.python3}/bin/python3";
-        args = [ "-c" ''
-          import json, sys
-          with open(sys.argv[1]) as plan:
-              drv = json.load(plan).get(sys.argv[2])
-          if not drv:
-              sys.exit(f'glaze: no active Cargo unit for {sys.argv[2]}; check required features')
-          with open(drv, 'rb') as src, open(sys.argv[3], 'wb') as out:
-              out.write(src.read())
-        '' plan key (builtins.placeholder "out") ];
+        builder = driver;
+        args = [
+          "capture" "${nix}/bin/nix-instantiate"
+          "--eval" "--raw" "--strict"
+          "--option" "allow-import-from-derivation" "false"
+          "--expr" ''
+            let
+              plan = builtins.fromJSON (builtins.readFile (builtins.getEnv "GLAZE_PLAN"));
+              key = builtins.getEnv "GLAZE_KEY";
+            in
+              if plan ? ''${key} then builtins.readFile plan.''${key}
+              else throw "glaze: no active Cargo unit for ''${key}; check required features"
+          ''
+        ];
+        GLAZE_PLAN = "${plan}";
+        GLAZE_KEY = key;
       };
       result = if builtins ? outputOf then builtins.outputOf generator.outPath "out"
         else throw "glaze: enable dynamic-derivations, ca-derivations and recursive-nix (see README)";

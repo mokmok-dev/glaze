@@ -1,5 +1,7 @@
-{ pkgs, glaze, cargoMetadata }:
+{ pkgs, glaze, cargoMetadata ? ./cargo/metadata.json }:
 let
+  support = import ./support.nix { inherit pkgs; };
+  inherit (support) expect planDiff dependsOn;
   make = src: glaze.mkWorkspace {
     inherit pkgs;
     targets = {
@@ -17,6 +19,7 @@ let
   resolved = glaze.mkWorkspace { inherit pkgs cargoMetadata; src = ./cargo; };
   stale = glaze.mkWorkspace { inherit pkgs; src = ./cargo; cargoLock.package = [ ]; };
   units = glaze.mkWorkspace { inherit pkgs; src = ./units; };
+  dynamic = import ./dynamic.nix { inherit pkgs glaze; };
   invalid = ts: !(builtins.tryEval (glaze.graph ts)).success;
 in
 assert cargo.direct == {
@@ -36,24 +39,20 @@ assert builtins.attrNames cargo.checks == [
 assert invalid { a.deps = [ "b" ]; b.deps = [ "a" ]; };
 assert invalid { a.deps = [ "missing" ]; };
 assert invalid { app.type = "bin"; bad.deps = [ "app" ]; };
-pkgs.runCommand "glaze-test" {
-  checks = [ cargo.checks.my_answer-bin-clippy cargo.checks.my_answer-bin-rustfmt
-             cargo.checks.my_answer-lib-clippy cargo.checks.my_answer-lib-rustfmt ]
-    ++ builtins.attrValues units.checks;
-} ''
-  test "$(${cargo.packages.my_answer-bin}/bin/my_answer)" = 42
-  test "$(${cargo.packages.demo}/bin/demo)" = 42
-  test "$(${ws.packages.app}/bin/app)" = 42
-  test "$(${changed.packages.app}/bin/app)" = 44
-  test "$(${units.packages.app}/bin/app)" = answer=42
-  ${pkgs.python3}/bin/python3 - <<'PY'
-  import json
-  before = json.load(open('${ws.plan}'))
-  after = json.load(open('${changed.plan}'))
-  assert {k for k in before if before[k] != after[k]} == {
-      'base', 'left', 'right', 'app', 'base-rustfmt',
-      'base-clippy', 'left-clippy', 'right-clippy', 'app-clippy',
-  }
-  PY
-  touch "$out"
-''
+dependsOn "glaze-test" (
+  map (check: "${check}") [
+    cargo.checks.my_answer-bin-clippy cargo.checks.my_answer-bin-rustfmt
+    cargo.checks.my_answer-lib-clippy cargo.checks.my_answer-lib-rustfmt
+  ] ++ map (check: "${check}") (builtins.attrValues units.checks) ++ [
+    "${dynamic}"
+    (expect "my-answer-bin" "42" "${cargo.packages.my_answer-bin}/bin/my_answer" [ ])
+    (expect "demo" "42" "${cargo.packages.demo}/bin/demo" [ ])
+    (expect "app" "42" "${ws.packages.app}/bin/app" [ ])
+    (expect "changed-app" "44" "${changed.packages.app}/bin/app" [ ])
+    (expect "units-app" "answer=42" "${units.packages.app}/bin/app" [ ])
+    (planDiff "plan-diff" ws.plan changed.plan [
+      "app" "app-clippy" "base" "base-clippy" "base-rustfmt"
+      "left" "left-clippy" "right" "right-clippy"
+    ])
+  ]
+)

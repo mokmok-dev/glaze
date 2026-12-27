@@ -1,0 +1,11 @@
+[package]
+name = "hello"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+greeting.workspace = true
+
+[dependencies.side]
+path = "../side"
+optional = true

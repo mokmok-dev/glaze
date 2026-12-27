@@ -34,10 +34,13 @@
             program = "${ws.packages.hello-bin}/bin/hello";
           };
           checks = ws.checks // {
-            greeting = pkgs.runCommand "check-greeting" { } ''
-              test "$(${ws.packages.hello-bin}/bin/hello Glaze)" = 'Hello, Glaze!'
-              touch "$out"
-            '';
+            greeting = inputs.glaze.lib.checkOutput {
+              inherit pkgs;
+              name = "check-greeting";
+              expected = "Hello, Glaze!";
+              program = "${ws.packages.hello-bin}/bin/hello";
+              args = [ "Glaze" ];
+            };
           };
           devShells.default = pkgs.mkShell {
             packages = [

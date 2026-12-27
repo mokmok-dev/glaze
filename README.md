@@ -2,7 +2,7 @@
 
 Glaze builds Rust workspaces one Cargo compilation unit at a time using [Nix Dynamic Derivations](https://nix.dev/manual/nix/latest/development/experimental-features.html#xp-feature-dynamic-derivations). Cargo resolves dependencies and features. Nix schedules the builds and caches each unit separately.
 
-Glaze has **no flake inputs**. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD).
+Glaze has **no flake inputs** and no interpreter or wrapper-script dependencies. You supply nixpkgs and the Rust toolchain. You don't need to commit `metadata.json` or enable Import From Derivation (IFD).
 
 ## Requirements
 
@@ -15,7 +15,7 @@ extra-experimental-features = nix-command flakes dynamic-derivations ca-derivati
 extra-system-features = recursive-nix
 ```
 
-On multi-user installations, configure the daemon and builders as well as the client. To try Glaze without changing your daemon configuration, run `bash tests/check.sh` from this repository. See [Testing](tests/README.md) for prerequisites.
+On multi-user installations, configure the daemon and builders as well as the client. To try Glaze without changing your daemon configuration, run `nix run ./tests` from this repository. See [Testing](tests/README.md) for prerequisites.
 
 ## Quick start
 
@@ -65,15 +65,15 @@ A lockfile or feature change can rerun the planner without recompiling unaffecte
 ## How it works
 
 1. **Discover targets.** At evaluation time, Glaze reads manifests and the lockfile to expose public targets and dependency queries. `ws.direct` lists direct dependencies. `ws.deps "hello-bin"` and `ws.rdeps "greeting"` return sorted transitive closures including the starting target. These queries can include inactive optional dependencies.
-2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.py](units.py) runs `cargo metadata` and `cargo build --workspace --release --unit-graph` against manifests and empty entry points, using `--frozen` when a lockfile is present. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
+2. **Resolve compilation units.** nixpkgs vendors locked registry and Git sources. [units.nix](units.nix) converts `cargo metadata` and `cargo build --workspace --release --unit-graph` output into Glaze's unit table against manifests and empty entry points, using `--frozen` when a lockfile is present. The native helper compiled by [driver.nix](driver.nix) runs Cargo and captures its output. Editing Rust source contents does not invalidate this step. `ws.unitGraph` exposes the resolved units as a JSON derivation.
 3. **Generate derivations.** [plan.nix](plan.nix) runs once in a restricted recursive Nix environment. Nix creates the derivations for the units Cargo selected. Each unit references its own sources, tools and dependencies rather than the entire workspace plan.
-4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. [compile.py](compile.py) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
+4. **Build on demand.** `builtins.outputOf` requests the output of a generated derivation. The helper from [driver.nix](driver.nix) executes one unit in a normal sandbox. Build scripts and procedural macros do not receive recursive Nix access.
 
 Cargo's unit graph requires `-Z unstable-options`. Glaze sets `RUSTC_BOOTSTRAP=1` only for the Cargo planning process, not for compilation or build scripts.
 
 ## Configuration
 
-`mkWorkspace` defaults to `pkgs.rustc`, `pkgs.cargo`, `pkgs.clippy`, `pkgs.rustfmt` and `pkgs.nix`. You can supply a different toolchain, for example from [rust-overlay](https://github.com/oxalica/rust-overlay):
+`mkWorkspace` defaults to `pkgs.rustc`, `pkgs.cargo`, `pkgs.clippy`, `pkgs.rustfmt` and `pkgs.nix`. Glaze compiles its build helper with the selected `rustc`. You can supply a different toolchain, for example from [rust-overlay](https://github.com/oxalica/rust-overlay):
 
 ```nix
 let

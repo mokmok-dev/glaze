@@ -1,7 +1,7 @@
 # Evaluated by nix-instantiate inside the planner's restricted recursive store.
 # Only Nix creates .drv files and computes their output paths.
 let
-  inherit (builtins) attrNames mapAttrs fromJSON getEnv readFile storePath;
+  inherit (builtins) attrNames attrValues concatStringsSep filter fromJSON getEnv listToAttrs map mapAttrs readFile sort storePath lessThan;
   tools = mapAttrs (_: storePath) (fromJSON (getEnv "toolPaths"));
   sources = fromJSON (readFile (getEnv "sourcesJsonPath"));
   manual = getEnv "unitFile" == "";
@@ -30,6 +30,7 @@ let
     if !local u then storePath u.source
     else if isScript u then storePath sources.${packages.${u.package}}.buildSource
     else storePath sources.${keyOf id u}.source;
+  outText = x: if builtins.isAttrs x then x.outPath else x;
   make = action: id: u:
     let
       format = action == "rustfmt";
@@ -41,39 +42,42 @@ let
           if isScript unit || unit.kind == "proc-macro" then [ ]
           else map (d: { key = d.id; }) unit.deps;
       };
-      inputs = map (d: {
-        inherit (d) alias;
-        inherit (units.${d.id}) kind target;
-        path = builds.${d.id};
-      }) deps;
-      spec = if format then {
-        inherit action;
-        inherit (u) edition root;
+      env = if format then {
+        GLAZE_ACTION = action;
+        GLAZE_EDITION = u.edition;
+        GLAZE_ROOT = u.root;
       } else {
-        inherit action inputs;
-        inherit (u) package target kind root edition features;
-        version = u.version or "0.0.0";
-        external = !(local u);
-        declaredFeatures = u.declaredFeatures or u.features;
-        opt = u.opt or "3";
-        debug = u.debug or false;
-        metadata = fingerprint u;
-        extension = getEnv "extension";
-        host = getEnv "host";
-        libraries = builtins.sort builtins.lessThan (map (n: "${builds.${n.key}}/lib")
-          (builtins.filter (n: !(isScript units.${n.key})) libraries));
+        GLAZE_ACTION = action;
+        GLAZE_KIND = u.kind;
+        GLAZE_PACKAGE = u.package;
+        GLAZE_TARGET = u.target;
+        GLAZE_VERSION = u.version or "0.0.0";
+        GLAZE_EDITION = u.edition;
+        GLAZE_ROOT = u.root;
+        GLAZE_OPT = toString (u.opt or "3");
+        GLAZE_DEBUG = if u.debug or false then "true" else "false";
+        GLAZE_EXTERNAL = if local u then "false" else "true";
+        GLAZE_METADATA = fingerprint u;
+        GLAZE_EXTENSION = getEnv "extension";
+        GLAZE_HOST = getEnv "host";
+        GLAZE_DECLARED_FEATURES = concatStringsSep "\n" (u.declaredFeatures or u.features);
+        GLAZE_FEATURES = concatStringsSep "\n" u.features;
+        GLAZE_INPUTS = concatStringsSep "\n" (map (d: concatStringsSep "\t" [
+          d.alias (units.${d.id}.kind) (units.${d.id}.target) (outText (builds.${d.id}))
+        ]) deps);
+        GLAZE_LIBRARIES = concatStringsSep "\n" (sort lessThan (map (n: "${outText (builds.${n.key})}/lib")
+          (filter (n: !(isScript units.${n.key})) libraries)));
       };
-    in derivation {
+    in derivation ({
       name = "glaze-${key}";
       system = getEnv "system";
-      builder = "${tools.python3}/bin/python3";
-      args = [ (storePath (getEnv "compiler")) ];
+      builder = tools.driver;
+      args = [ "compile" ];
       src = sourceFor id u;
-      unit = builtins.toJSON spec;
       PATH = if format then "${tools.rustfmt}/bin" else
         "${tools.rustc}/bin:${tools.cc}/bin:${tools.coreutils}/bin"
         + (if action == "clippy" then ":${tools.clippy}/bin" else "");
-    };
+    } // env);
   builds = mapAttrs (make "build") units;
   outputs = builtins.concatMap (id:
     let u = units.${id}; in
