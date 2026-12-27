@@ -1,0 +1,4 @@
+[package]
+name = "my-answer"
+version.workspace = true
+edition.workspace = true
