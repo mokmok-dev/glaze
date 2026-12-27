@@ -108,7 +108,7 @@ let
     let
       t = sources.${name};
       closure = builtins.filter (k: public ? ${k}) (graph.deps name);
-      deps = builtins.filter (k: k != name) closure;
+      deps = builtins.filter (k: k != name) graph.direct.${name};
     in lib.nameValuePair name (planDrv name {
       mode = "target";
       rootKey = name;
