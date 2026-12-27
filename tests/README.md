@@ -25,7 +25,7 @@ The test edits a copy of the example workspace, checks the CLI output, and compa
 | Update the inactive optional dependency `side` and the lockfile | All wrappers; unit entries change for `side` | `side`, `side-clippy`, `side-rustfmt` |
 | Enable `hello/side` without editing sources or the lockfile | All wrappers | `hello-lib`, `hello-bin`, `hello-lib-clippy`, `hello-bin-clippy` |
 
-Manifest, lockfile and feature edits change the shared unit graph, so every target planner reruns. Their unit derivation paths remain stable for unaffected units. Source edits change only the affected target planner and its reverse dependencies.
+Manifest, lockfile and feature edits change the shared unit graph, so every target planner reruns. Their unit derivation paths remain stable for unaffected units. Source edits change only the affected target planner and its reverse dependencies. A deep chain builds planners sequentially on a cold cache, so the per-target planners trade some cold-build time for incremental isolation.
 
 Each timing covers `nix build` through the build result, including evaluation and any required Cargo resolution and planning. It excludes toolchain setup and Rust compilation for `plan` calls. Timings are informational, not pass/fail thresholds.
 

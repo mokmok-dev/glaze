@@ -32,11 +32,15 @@ let
   depPlans = if mode == "target" then fromJSON (builtins.unsafeDiscardStringContext (readFile (getEnv "depPlansJsonPath"))) else { };
   depIndex = listToAttrs (concatMap (path:
     let p = (fromJSON (builtins.unsafeDiscardStringContext (readFile path))).public; in
-    if p == null then [ ] else [ { name = builtins.toJSON [ p.identity p.features ]; value = p.drv; } ]
+    if p == null then [ ] else [ {
+      name = builtins.toJSON [ p.identity p.features p.version p.opt p.debug ];
+      value = p.drv;
+    } ]
   ) (attrValues depPlans));
   base = if mode == "target" then fromJSON (builtins.unsafeDiscardStringContext (readFile (getEnv "basePlanFile"))) else { };
   pathFor = id:
-    let u = units.${id}; key = builtins.toJSON [ (identity u) u.features ]; in
+    let u = units.${id};
+        key = builtins.toJSON [ (identity u) u.features (u.version or "0.0.0") (toString (u.opt or "3")) (u.debug or false) ]; in
     if mode != "target" then builds.${id}
     else if !local u then outOf (base.${id} or (throw "glaze: external unit ${id} missing from base plan"))
     else if isScript u then builds.${id}
@@ -111,6 +115,9 @@ else
       public = {
         identity = identity rootUnit;
         inherit (rootUnit) features;
+        version = rootUnit.version or "0.0.0";
+        opt = toString (rootUnit.opt or "3");
+        debug = rootUnit.debug or false;
         drv = builds.${rootId}.drvPath;
       };
     }
