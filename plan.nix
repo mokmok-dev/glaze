@@ -1,0 +1,86 @@
+# Evaluated by nix-instantiate inside the planner's restricted recursive store.
+# Only Nix creates .drv files and computes their output paths.
+let
+  inherit (builtins) attrNames mapAttrs fromJSON getEnv readFile storePath;
+  tools = mapAttrs (_: storePath) (fromJSON (getEnv "toolPaths"));
+  sources = fromJSON (readFile (getEnv "sourcesJsonPath"));
+  manual = getEnv "unitFile" == "";
+  # Drop the file-wide union of vendor references, then attach exactly the
+  # corresponding per-unit source with storePath in sourceFor.
+  units = if manual then sources else fromJSON (builtins.unsafeDiscardStringContext (readFile (getEnv "unitFile")));
+  isScript = u: builtins.elem u.kind [ "custom-build" "run-custom-build" ];
+  local = u: manual || u.source == null;
+  lookup = field: values: builtins.listToAttrs (map (key: {
+    name = field values.${key}; value = key;
+  }) (attrNames values));
+  identity = u: builtins.toJSON [ u.package (builtins.replaceStrings [ "-" ] [ "_" ] u.target)
+    (if u.kind == "bin" then "bin" else "lib") ];
+  public = lookup identity sources;
+  packages = lookup (s: s.package) sources;
+  keyOf = id: u:
+    if local u && !(isScript u) then public.${identity u}
+    else "${u.package}-${u.kind}-${fingerprint u}";
+  fingerprint = u: builtins.substring 0 16 (builtins.hashString "sha256" (builtins.toJSON {
+    inherit (u) package target kind features;
+    version = u.version or "0.0.0";
+    opt = u.opt or "3";
+    debug = u.debug or false;
+  }));
+  sourceFor = id: u:
+    if !local u then storePath u.source
+    else if isScript u then storePath sources.${packages.${u.package}}.buildSource
+    else storePath sources.${keyOf id u}.source;
+  make = action: id: u:
+    let
+      format = action == "rustfmt";
+      key = keyOf id u + (if action == "build" then "" else "-${action}");
+      deps = if format then [ ] else u.deps;
+      libraries = builtins.genericClosure {
+        startSet = map (d: { key = d.id; }) deps;
+        operator = node: let unit = units.${node.key}; in
+          if isScript unit || unit.kind == "proc-macro" then [ ]
+          else map (d: { key = d.id; }) unit.deps;
+      };
+      inputs = map (d: {
+        inherit (d) alias;
+        inherit (units.${d.id}) kind target;
+        path = builds.${d.id};
+      }) deps;
+      spec = if format then {
+        inherit action;
+        inherit (u) edition root;
+      } else {
+        inherit action inputs;
+        inherit (u) package target kind root edition features;
+        version = u.version or "0.0.0";
+        external = !(local u);
+        declaredFeatures = u.declaredFeatures or u.features;
+        opt = u.opt or "3";
+        debug = u.debug or false;
+        metadata = fingerprint u;
+        extension = getEnv "extension";
+        host = getEnv "host";
+        libraries = builtins.sort builtins.lessThan (map (n: "${builds.${n.key}}/lib")
+          (builtins.filter (n: !(isScript units.${n.key})) libraries));
+      };
+    in derivation {
+      name = "glaze-${key}";
+      system = getEnv "system";
+      builder = "${tools.python3}/bin/python3";
+      args = [ (storePath (getEnv "compiler")) ];
+      src = sourceFor id u;
+      unit = builtins.toJSON spec;
+      PATH = if format then "${tools.rustfmt}/bin" else
+        "${tools.rustc}/bin:${tools.cc}/bin:${tools.coreutils}/bin"
+        + (if action == "clippy" then ":${tools.clippy}/bin" else "");
+    };
+  builds = mapAttrs (make "build") units;
+  outputs = builtins.concatMap (id:
+    let u = units.${id}; in
+    if !(local u) || isScript u || !(u.public or true) then [ ] else
+      map (action: {
+        name = keyOf id u + (if action == "build" then "" else "-${action}");
+        value = (if action == "build" then builds.${id} else make action id u).drvPath;
+      }) [ "build" "clippy" "rustfmt" ]
+  ) (attrNames units);
+in builtins.listToAttrs outputs
