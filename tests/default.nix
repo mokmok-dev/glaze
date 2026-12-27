@@ -15,6 +15,7 @@ assert builtins.attrNames cargo.checks == [
   "demo-clippy" "demo-rustfmt" "my_answer-bin-clippy" "my_answer-bin-rustfmt"
   "my_answer-lib-clippy" "my_answer-lib-rustfmt"
 ];
+assert builtins.attrNames cargo.plans == [ "demo" "my_answer-bin" "my_answer-lib" ];
 assert invalid { a.deps = [ "b" ]; b.deps = [ "a" ]; };
 assert invalid { a.deps = [ "missing" ]; };
 assert invalid { app.type = "bin"; bad.deps = [ "app" ]; };

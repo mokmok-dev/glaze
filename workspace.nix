@@ -65,22 +65,35 @@ let
     ''}
     python3 ${./units.py} > "$out"
   '';
-  # One recursive evaluation creates the complete DAG. It only instantiates
-  # derivations; untrusted build scripts run later in ordinary sandboxes.
-  plan = pkgs.runCommand "glaze-plan.json" {
+  planDrv = name: extra: pkgs.runCommand "glaze-plan-${name}.json" ({
     requiredSystemFeatures = [ "recursive-nix" ];
     toolPaths = builtins.toJSON tools;
-    sourcesJson = builtins.toJSON sources;
-    passAsFile = [ "sourcesJson" ];
-    unitFile = units;
     compiler = builtins.path { path = ./compile.py; name = "compile.py"; };
     extension = pkgs.stdenv.hostPlatform.extensions.sharedLibrary;
     host = pkgs.stdenv.hostPlatform.rust.rustcTarget;
-  } ''
-    ${nix}/bin/nix-instantiate --eval --strict --json --read-write-mode \
+    unitFile = units;
+  } // extra) ''
+    NIX_CONFIG="extra-experimental-features = ca-derivations dynamic-derivations recursive-nix" \
+      ${nix}/bin/nix-instantiate --eval --strict --json --read-write-mode \
       --option allow-import-from-derivation false ${./plan.nix} > "$out"
   '';
-  expose = key:
+  basePlan = planDrv "base" { mode = "external"; };
+  planners = builtins.listToAttrs (map (name:
+    let
+      t = sources.${name};
+      closure = builtins.filter (k: public ? ${k}) (graph.deps name);
+      deps = builtins.filter (k: k != name) closure;
+    in lib.nameValuePair name (planDrv name {
+      mode = "target";
+      rootKey = name;
+      rootIdentity = builtins.toJSON [ t.package t.target (if t.kind == "bin" then "bin" else "lib") ];
+      basePlanFile = basePlan;
+      passAsFile = [ "sourcesJson" "depPlansJson" ];
+      sourcesJson = builtins.toJSON (builtins.listToAttrs (map (k: lib.nameValuePair k sources.${k}) closure));
+      depPlansJson = builtins.toJSON (builtins.listToAttrs (map (k: lib.nameValuePair k "${planners.${k}}") deps));
+    })
+  ) (builtins.attrNames public));
+  expose = planFor: key:
     let
       system = pkgs.stdenv.buildPlatform.system;
       generator = derivation {
@@ -93,12 +106,13 @@ let
         args = [ "-c" ''
           import json, sys
           with open(sys.argv[1]) as plan:
-              drv = json.load(plan).get(sys.argv[2])
+              drvs = json.load(plan)["drvs"]
+          drv = drvs.get(sys.argv[2])
           if not drv:
               sys.exit(f'glaze: no active Cargo unit for {sys.argv[2]}; check required features')
           with open(drv, 'rb') as src, open(sys.argv[3], 'wb') as out:
               out.write(src.read())
-        '' plan key (builtins.placeholder "out") ];
+        '' planFor key (builtins.placeholder "out") ];
       };
       result = if builtins ? outputOf then builtins.outputOf generator.outPath "out"
         else throw "glaze: enable dynamic-derivations, ca-derivations and recursive-nix (see README)";
@@ -109,9 +123,9 @@ let
       builder = "${pkgs.coreutils}/bin/ln";
       args = [ "-s" result (builtins.placeholder "out") ];
     };
-  packages = builtins.mapAttrs (key: _: expose key) public;
+  packages = builtins.mapAttrs (key: _: expose planners.${key} key) public;
   checks = lib.concatMapAttrs (key: _: {
-    "${key}-clippy" = expose "${key}-clippy";
-    "${key}-rustfmt" = expose "${key}-rustfmt";
+    "${key}-clippy" = expose planners.${key} "${key}-clippy";
+    "${key}-rustfmt" = expose planners.${key} "${key}-rustfmt";
   }) public;
-in graph // { inherit packages checks plan; unitGraph = units; }
+in graph // { inherit packages checks; plans = planners; unitGraph = units; }

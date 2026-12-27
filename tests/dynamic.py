@@ -45,12 +45,26 @@ with tempfile.TemporaryDirectory(prefix='glaze-dynamic-') as tmp:
                     '--expr', expr + value, env=env)
         return [store / path.lstrip('/') for path in paths.splitlines()]
 
+    def evaluate(value):
+        return json.loads(run(*command, 'eval', '--impure', '--json', '--expr', expr + value, env=env))
+
     def plan(label):
         start = time.monotonic()
-        path, = build('ws.plan')
-        data = json.loads(path.read_text())
+        link, = build('''pkgs.linkFarm "glaze-plans"
+          (builtins.map (name: { inherit name; path = ws.plans.${name}; })
+            (builtins.attrNames ws.plans))''')
+        data = {}
+        for name in os.listdir(link):
+            target = store / os.readlink(link / name).lstrip('/')
+            data.update(json.loads(target.read_text())['drvs'])
         print(f'{label}: {len(data)} public plans, {time.monotonic() - start:.3f}s including evaluation', flush=True)
         return data
+
+    def wrappers():
+        return evaluate('''{
+          packages = builtins.mapAttrs (_: p: p.drvPath) ws.packages;
+          checks = builtins.mapAttrs (_: p: p.drvPath) ws.checks;
+        }''')
 
     def changed(before, after):
         assert before.keys() == after.keys()
@@ -76,7 +90,7 @@ with tempfile.TemporaryDirectory(prefix='glaze-dynamic-') as tmp:
         run(cargo, 'generate-lockfile', '--offline', cwd=src, env=env)
         return (src / 'Cargo.lock').read_text()
 
-    # This edge exists in Cargo.lock even when absent from the actual unit graph.
+    # This edge exists in the workspace manifests even when absent from the unit graph.
     side = src / 'crates/side'
     (side / 'src').mkdir(parents=True)
     (side / 'src/lib.rs').write_text('pub const VERSION: &str = env!("CARGO_PKG_VERSION");\n')
@@ -93,9 +107,14 @@ with tempfile.TemporaryDirectory(prefix='glaze-dynamic-') as tmp:
     before = plan('cold')
     assert hello() == 'Hello, Glaze!'
     assert plan('warm') == before
+    base_wrappers = wrappers()
     main.write_text(main.read_text().replace('println!("{}"', 'println!("CLI: {}"'))
     edited = plan('bin edit')
     assert changed(before, edited) == {'hello-bin', 'hello-bin-clippy', 'hello-bin-rustfmt'}
+    edited_wrappers = wrappers()
+    assert {k for k in base_wrappers['packages'] if base_wrappers['packages'][k] != edited_wrappers['packages'][k]} == { 'hello-bin' }
+    assert {k for k in base_wrappers['checks'] if base_wrappers['checks'][k] != edited_wrappers['checks'][k]} == {
+        'hello-bin-clippy', 'hello-bin-rustfmt' }
     assert hello() == 'CLI: Hello, Glaze!'
     manifest.write_text(manifest.read_text().replace('1.0.0', '1.0.1'))
     assert lock() != initial_lock
